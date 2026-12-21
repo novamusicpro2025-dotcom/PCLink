@@ -32,6 +32,7 @@ mobile-android/
 # Installer outputs & large archives
 PcClientSetup.exe
 PC_Master_v2.5_Portable.zip
+PC_Master_v2.7.0_Portable.zip
 
 # Screenshots & Dumps
 *.png
@@ -44,7 +45,8 @@ login_dump.xml
 scratch_*.py
 test_live_frame.jpg
 blogger_pc_master_updated.html
-release_standalone/
+release_standalone/*
+!release_standalone/PcClient.exe
 release_temp/
 _*.ps1
 _*.txt

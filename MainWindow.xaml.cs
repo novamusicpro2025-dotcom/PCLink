@@ -653,7 +653,7 @@ private bool ValidateAuth(HttpListenerRequest req)
 			// and bridge to loopback HttpListener on internalPort (127.0.0.1:internalPort).
 			if (!directBindSuccess)
 			{
-				int internalPort = _settings.HttpPort + 10;
+				int internalPort = PickCleanLoopbackPort();
 				AddToLog($"Activating Universal WiFi Bridge (0.0.0.0:{_settings.HttpPort} -> 127.0.0.1:{internalPort})");
 
 				_fileServer = new HttpListener();
@@ -702,6 +702,24 @@ private bool ValidateAuth(HttpListenerRequest req)
 			AddToLog("Hub Error: " + ex5.Message);
 			_fileServer = null;
 		}
+	}
+
+	private static int PickCleanLoopbackPort()
+	{
+		for (int candidate = 18109; candidate <= 18199; candidate++)
+		{
+			try
+			{
+				using TcpListener probe = new TcpListener(IPAddress.Loopback, candidate);
+				probe.Start();
+				probe.Stop();
+				return candidate;
+			}
+			catch
+			{
+			}
+		}
+		return 18109;
 	}
 
 	private void StartTcpBridge(int publicPort, int internalPort)
@@ -768,9 +786,11 @@ private bool ValidateAuth(HttpListenerRequest req)
 		try
 		{
 			using (client)
+			using (TcpClient target = new TcpClient())
+			using (CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(token))
 			{
-				using TcpClient target = new TcpClient();
-				await target.ConnectAsync(IPAddress.Loopback, targetPort, token);
+				connCts.CancelAfter(TimeSpan.FromSeconds(3));
+				await target.ConnectAsync(IPAddress.Loopback, targetPort, connCts.Token);
 				using NetworkStream clientStream = client.GetStream();
 				using NetworkStream targetStream = target.GetStream();
 
@@ -781,7 +801,7 @@ private bool ValidateAuth(HttpListenerRequest req)
 
 				while (totalRead < buf.Length)
 				{
-					int read = await clientStream.ReadAsync(buf, totalRead, buf.Length - totalRead, token);
+					int read = await clientStream.ReadAsync(buf, totalRead, buf.Length - totalRead, connCts.Token);
 					if (read <= 0) break;
 					totalRead += read;
 
@@ -815,7 +835,6 @@ private bool ValidateAuth(HttpListenerRequest req)
 					}
 
 					// 2. Force Connection: close so the internal listener closes the connection after replying.
-					// This ensures persistent Keep-Alive connections from mobile don't send subsequent requests without Host rewriting!
 					if (Regex.IsMatch(headerText, @"Connection:\s*[^\r\n]+", RegexOptions.IgnoreCase))
 					{
 						headerText = Regex.Replace(headerText, @"Connection:\s*[^\r\n]+", "Connection: close", RegexOptions.IgnoreCase);
@@ -839,9 +858,11 @@ private bool ValidateAuth(HttpListenerRequest req)
 					await targetStream.WriteAsync(buf, 0, totalRead, token);
 				}
 
-				Task task = clientStream.CopyToAsync(targetStream, token);
-				Task task2 = targetStream.CopyToAsync(clientStream, token);
+				using CancellationTokenSource relayCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+				Task task = clientStream.CopyToAsync(targetStream, relayCts.Token);
+				Task task2 = targetStream.CopyToAsync(clientStream, relayCts.Token);
 				await Task.WhenAny(task, task2);
+				relayCts.Cancel();
 			}
 		}
 		catch
@@ -902,8 +923,15 @@ private bool ValidateAuth(HttpListenerRequest req)
 		}
 	}
 
+	private string _cachedLocalIp = "127.0.0.1";
+	private DateTime _cachedLocalIpAt = DateTime.MinValue;
+
 	private string GetBestLocalIpAddress()
 	{
+		if ((DateTime.UtcNow - _cachedLocalIpAt).TotalSeconds < 10 && !string.IsNullOrEmpty(_cachedLocalIp) && _cachedLocalIp != "127.0.0.1")
+		{
+			return _cachedLocalIp;
+		}
 		try
 		{
 			var interfaces = (from ni in NetworkInterface.GetAllNetworkInterfaces()
@@ -925,12 +953,14 @@ private bool ValidateAuth(HttpListenerRequest req)
 				var ip = ni.GetIPProperties().UnicastAddresses.FirstOrDefault(ua => ua.Address.AddressFamily == AddressFamily.InterNetwork);
 				if (ip != null)
 				{
-					return ip.Address.ToString();
+					_cachedLocalIp = ip.Address.ToString();
+					_cachedLocalIpAt = DateTime.UtcNow;
+					return _cachedLocalIp;
 				}
 			}
 		}
 		catch { }
-		return "127.0.0.1";
+		return _cachedLocalIp;
 	}
 
 	private void SetupTrayIcon()
@@ -1304,35 +1334,39 @@ private bool ValidateAuth(HttpListenerRequest req)
 						Label = d.Name,
 						UsagePercent = Math.Round(100.0 * (double)(d.TotalSize - d.TotalFreeSpace) / (double)d.TotalSize)
 					}).ToList();
-				List<ProcessInfo> topProcesses = Process.GetProcesses().OrderByDescending((Process p) =>
+				List<ProcessInfo> topProcesses = new List<ProcessInfo>();
+				Process[] allProcs = Process.GetProcesses();
+				try
 				{
-					try
+					topProcesses = allProcs.Select((Process p) =>
 					{
-						return p.WorkingSet64;
-					}
-					catch
-					{
-						return 0L;
-					}
-				}).Take(5)
-					.Select((Process p) =>
-					{
-						ProcessInfo result = new ProcessInfo
-						{
-							Name = p.ProcessName,
-							Info = FormatFileSize(p.WorkingSet64),
-							Pid = p.Id
-						};
 						try
 						{
-							p.Dispose();
+							return (Name: p.ProcessName, Mem: p.WorkingSet64, Pid: p.Id);
 						}
 						catch
 						{
+							return (Name: string.Empty, Mem: 0L, Pid: 0);
 						}
-						return result;
+					})
+					.Where(x => !string.IsNullOrEmpty(x.Name))
+					.OrderByDescending(x => x.Mem)
+					.Take(5)
+					.Select(x => new ProcessInfo
+					{
+						Name = x.Name,
+						Info = FormatFileSize(x.Mem),
+						Pid = x.Pid
 					})
 					.ToList();
+				}
+				finally
+				{
+					foreach (Process p in allProcs)
+					{
+						try { p.Dispose(); } catch { }
+					}
+				}
 				return new TelemetrySnapshot
 				{
 					CpuLoad = num2,
@@ -2332,7 +2366,15 @@ var value2 = new
 				TimeSpan uptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
 				string uptimeStr = $"{(int)uptime.TotalHours}h {uptime.Minutes}m";
 				int processCount = 0;
-				try { processCount = Process.GetProcesses().Length; } catch {}
+				try
+				{
+					Process[] healthProcs = Process.GetProcesses();
+					processCount = healthProcs.Length;
+					foreach (Process hp in healthProcs)
+					{
+						try { hp.Dispose(); } catch { }
+					}
+				} catch {}
 				int score = 100;
 				List<string> issues = new List<string>();
 				if (latestStats.CpuLoad > 85) { score -= 20; issues.Add("High CPU Utilization (>85%)"); }
@@ -2662,7 +2704,7 @@ var value2 = new
 				{
 					authToken = _settings.AuthToken,
 					requireAuth = _settings.RequireAuth,
-					version = "2.5.3",
+					version = "2.7.0",
 					compactMode = _settings.CompactMode,
 					ip = ip,
 					port = _settings.HttpPort,
@@ -2752,24 +2794,39 @@ var value2 = new
 			case "/processes":
 				try
 				{
-					var value6 = from p in Process.GetProcesses().OrderByDescending((Process p) =>
+					Process[] apiProcs = Process.GetProcesses();
+					try
+					{
+						var value6 = apiProcs.Select((Process p) =>
 						{
 							try
 							{
-								return p.WorkingSet64;
+								return new { name = p.ProcessName, pid = p.Id, mem = p.WorkingSet64 };
 							}
 							catch
 							{
-								return 0L;
+								return new { name = "", pid = 0, mem = 0L };
 							}
-						}).Take(15)
-						select new
+						})
+						.Where(x => !string.IsNullOrEmpty(x.name))
+						.OrderByDescending(x => x.mem)
+						.Take(15)
+						.Select(x => new
 						{
-							name = p.ProcessName,
-							pid = p.Id,
-							memory = FormatFileSize(p.WorkingSet64)
-						};
-					SendString(response, JsonSerializer.Serialize(value6), "application/json");
+							name = x.name,
+							pid = x.pid,
+							memory = FormatFileSize(x.mem)
+						})
+						.ToList();
+						SendString(response, JsonSerializer.Serialize(value6), "application/json");
+					}
+					finally
+					{
+						foreach (Process ap in apiProcs)
+						{
+							try { ap.Dispose(); } catch { }
+						}
+					}
 					return;
 				}
 				catch (Exception ex7)
@@ -3702,10 +3759,25 @@ private bool IsPublicEndpoint(string path)
 	{
 		try
 		{
+			string? html = null;
 			string path = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mobile-app", "index.html");
 			if (File.Exists(path))
 			{
-				string html = File.ReadAllText(path);
+				html = File.ReadAllText(path);
+			}
+			else
+			{
+				using Stream? resStream = System.Reflection.Assembly.GetExecutingAssembly()
+					.GetManifestResourceStream("PcClient.mobile_app.index.html");
+				if (resStream != null)
+				{
+					using StreamReader reader = new StreamReader(resStream, Encoding.UTF8);
+					html = reader.ReadToEnd();
+				}
+			}
+
+			if (!string.IsNullOrEmpty(html))
+			{
 				// Security: inject the auth token into the same-origin HTML so the web UI can
 				// authenticate without exposing the token via a public /settings API call.
 				// The token is HTML/JS-escaped to prevent breaking out of the string literal.
@@ -5234,35 +5306,39 @@ private bool IsPublicEndpoint(string path)
 	{
 		try
 		{
-			List<ProcessInfo> itemsSource = Process.GetProcesses().OrderByDescending((Process p) =>
+			List<ProcessInfo> itemsSource = new List<ProcessInfo>();
+			Process[] uiProcs = Process.GetProcesses();
+			try
 			{
-				try
+				itemsSource = uiProcs.Select((Process p) =>
 				{
-					return p.WorkingSet64;
-				}
-				catch
-				{
-					return 0L;
-				}
-			}).Take(6)
-				.Select((Process p) =>
-				{
-					ProcessInfo result = new ProcessInfo
-					{
-						Name = p.ProcessName,
-						Info = FormatFileSize(p.WorkingSet64),
-						Pid = p.Id
-					};
 					try
 					{
-						p.Dispose();
+						return (Name: p.ProcessName, Mem: p.WorkingSet64, Pid: p.Id);
 					}
 					catch
 					{
+						return (Name: string.Empty, Mem: 0L, Pid: 0);
 					}
-					return result;
+				})
+				.Where(x => !string.IsNullOrEmpty(x.Name))
+				.OrderByDescending(x => x.Mem)
+				.Take(6)
+				.Select(x => new ProcessInfo
+				{
+					Name = x.Name,
+					Info = FormatFileSize(x.Mem),
+					Pid = x.Pid
 				})
 				.ToList();
+			}
+			finally
+			{
+				foreach (Process up in uiProcs)
+				{
+					try { up.Dispose(); } catch { }
+				}
+			}
 			if (TopProcessesList != null)
 			{
 				TopProcessesList.ItemsSource = itemsSource;

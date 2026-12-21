@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("PC Master Control Center Portable")]
 [assembly: AssemblyProduct("PC Master Suite")]
 [assembly: AssemblyCompany("Beyond Edge")]
-[assembly: AssemblyVersion("2.5.3.0")]
-[assembly: AssemblyFileVersion("2.5.3.0")]
+[assembly: AssemblyVersion("2.7.0.0")]
+[assembly: AssemblyFileVersion("2.7.0.0")]
 
 namespace PcMasterLauncher
 {
@@ -29,6 +29,25 @@ namespace PcMasterLauncher
                 File.AppendAllText(logPath, string.Format("[{0}] Bootstrapper launched. Args: {1}\n", DateTime.Now, string.Join(" ", args)));
 
                 string exePath = Path.Combine(targetDir, "PcClient.exe");
+
+                // Remove stale WPF/runtime native DLLs left by older self-contained extractions
+                // so framework-dependent builds always load matching DLLs from the installed .NET 8 Runtime.
+                string[] staleNativeDlls = new string[] {
+                    "D3DCompiler_47_cor3.dll",
+                    "PenImc_cor3.dll",
+                    "PresentationNative_cor3.dll",
+                    "vcruntime140_cor3.dll",
+                    "wpfgfx_cor3.dll"
+                };
+                foreach (string stale in staleNativeDlls)
+                {
+                    try
+                    {
+                        string stalePath = Path.Combine(targetDir, stale);
+                        if (File.Exists(stalePath)) File.Delete(stalePath);
+                    }
+                    catch { }
+                }
 
                 Assembly asm = Assembly.GetExecutingAssembly();
                 string[] resNames = asm.GetManifestResourceNames();

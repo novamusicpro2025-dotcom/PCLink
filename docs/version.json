@@ -1,0 +1,11 @@
+{
+  "latestVersionCode": 5,
+  "latestVersionName": "2.7.0",
+  "minVersionCode": 5,
+  "forceUpdate": true,
+  "blockOnAnyNewVersion": true,
+  "message": "A newer official version of PCLink is available on Google Play Store. Please update from Google Play to continue using the app safely.",
+  "releaseNotes": "• Mandatory Google Play In-App Update & Anti-Mod Integrity Shield\n• Biometric App Lock (Fingerprint / Device PIN)\n• Hardware Volume Keys for PC Volume\n• Auto-Reconnect, Keep Screen Awake & Screenshot Protection\n• Smart Scenes (Focus, Movie, Privacy), Open URL on PC & PC Wi-Fi / Telemetry History",
+  "playStoreUrl": "https://play.google.com/store/apps/details?id=com.pcmaster.mobile",
+  "expectedSignatures": []
+}
